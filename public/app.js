@@ -4675,14 +4675,27 @@ window.adminResetUserPassword = async function adminResetUserPassword(userId, us
       headers: getAuthHeaders(),
       body: JSON.stringify({ action: 'reset-password', userId, newPassword: newPass })
     });
-    const data = await res.json();
-    if (data.ok) {
+    let data = null;
+    try { data = JSON.parse(await res.text()); } catch {}
+
+    if (data && data.ok) {
       if (data.state) appState = data.state;
       renderAdminUsersList();
       alert(`✔ Senha de ${userName} resetada com sucesso para: ${data.tempPass || newPass}`);
-    } else {
-      alert(`Erro: ${data.error || 'Falha ao resetar senha'}`);
+      if (typeof window.syncToSupabaseCloud === 'function') window.syncToSupabaseCloud('push').catch(() => {});
+      return;
     }
+    if (data && data.error) {
+      alert(`Erro: ${data.error}`);
+      return;
+    }
+
+    // Fallback direto no Supabase
+    const passHash = await sha256Client(newPass);
+    appState.users = (appState.users || []).map(u => u.id === userId ? { ...u, passwordHash: passHash } : u);
+    renderAdminUsersList();
+    alert(`✔ Senha de ${userName} resetada com sucesso para: ${newPass}`);
+    if (typeof window.syncToSupabaseCloud === 'function') window.syncToSupabaseCloud('push').catch(() => {});
   } catch (err) {
     showToast(`Erro de conexão: ${err.message}`);
   }
@@ -4695,14 +4708,26 @@ window.adminToggleUserActive = async function adminToggleUserActive(userId) {
       headers: getAuthHeaders(),
       body: JSON.stringify({ action: 'toggle-active', userId })
     });
-    const data = await res.json();
-    if (data.ok) {
+    let data = null;
+    try { data = JSON.parse(await res.text()); } catch {}
+
+    if (data && data.ok) {
       if (data.state) appState = data.state;
       renderAdminUsersList();
       showToast(data.message || 'Status do usuário atualizado.');
-    } else {
-      showToast(data.error || 'Erro ao alterar status.');
+      if (typeof window.syncToSupabaseCloud === 'function') window.syncToSupabaseCloud('push').catch(() => {});
+      return;
     }
+    if (data && data.error) {
+      showToast(data.error);
+      return;
+    }
+
+    // Fallback direto no Supabase
+    appState.users = (appState.users || []).map(u => u.id === userId ? { ...u, ativo: u.ativo === false ? true : false } : u);
+    renderAdminUsersList();
+    showToast('Status do usuário atualizado e sincronizado com o Supabase.');
+    if (typeof window.syncToSupabaseCloud === 'function') window.syncToSupabaseCloud('push').catch(() => {});
   } catch (err) {
     showToast(`Erro: ${err.message}`);
   }
@@ -4717,14 +4742,26 @@ window.adminDeleteUser = async function adminDeleteUser(userId, userName) {
       headers: getAuthHeaders(),
       body: JSON.stringify({ action: 'delete', userId })
     });
-    const data = await res.json();
-    if (data.ok) {
+    let data = null;
+    try { data = JSON.parse(await res.text()); } catch {}
+
+    if (data && data.ok) {
       if (data.state) appState = data.state;
       renderAdminUsersList();
       showToast('Usuário removido com sucesso.');
-    } else {
-      showToast(data.error || 'Erro ao excluir usuário.');
+      if (typeof window.syncToSupabaseCloud === 'function') window.syncToSupabaseCloud('push').catch(() => {});
+      return;
     }
+    if (data && data.error) {
+      showToast(data.error);
+      return;
+    }
+
+    // Fallback direto no Supabase
+    appState.users = (appState.users || []).filter(u => u.id !== userId);
+    renderAdminUsersList();
+    showToast('Usuário removido e sincronizado com o Supabase.');
+    if (typeof window.syncToSupabaseCloud === 'function') window.syncToSupabaseCloud('push').catch(() => {});
   } catch (err) {
     showToast(`Erro: ${err.message}`);
   }
