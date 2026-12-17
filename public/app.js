@@ -3445,97 +3445,77 @@ window.downloadAllDeadlinesIcs = function downloadAllDeadlinesIcs() {
   showToast(`Calendário unificado (.ics) exportado com ${relevant.length} prazos!`);
 };
 
+const FIREBASE_PROJECT_ID = 'radarfap-brasil';
+const FIREBASE_API_KEY = 'AIzaSyB3nxB5zNNZhmc0CkC-ShAjT98eVorXrcE';
+const FIRESTORE_BASE = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
+
 window.syncToSupabaseCloud = async function syncToSupabaseCloud(mode = 'push') {
-  const defaultSbUrl = 'https://bnfkztjbpcfyqtzdddbg.supabase.co';
-  const defaultSbKey = 'sb_publishable_GvNp5uv8mHP-6oA8fSRu3Q_hFmE5-MG';
-  const urlInput = document.getElementById('supabaseUrlInput')?.value?.trim() || localStorage.getItem('radarfap_sb_url') || defaultSbUrl;
-  const keyInput = document.getElementById('supabaseKeyInput')?.value?.trim() || localStorage.getItem('radarfap_sb_key') || defaultSbKey;
   const badge = document.getElementById('supabaseStatusBadge');
-
-  if (!urlInput || !keyInput) {
-    showToast('Informe a URL e a Anon Key do seu projeto Supabase.');
-    return;
-  }
-
-  localStorage.setItem('radarfap_sb_url', urlInput);
-  localStorage.setItem('radarfap_sb_key', keyInput);
-  const cleanUrl = urlInput.replace(/\/$/, '');
 
   try {
     if (mode === 'push') {
-      const usersToSync = (appState.users || []).map(u => ({
-        id: u.id,
-        nome: u.nome,
-        email: u.email,
-        role: u.role,
-        instituicao: u.instituicao,
-        ativo: u.ativo !== false,
-        ultimo_acesso: u.ultimoAcesso || new Date().toISOString()
-      }));
-
       const workspaceUsers = (appState.users || []).map(u => ({
         ...u,
-        ultimo_acesso: u.ultimoAcesso || new Date().toISOString()
+        ultimoAcesso: u.ultimoAcesso || new Date().toISOString()
       }));
 
-      const payload = {
-        id: 'default-workspace',
-        updated_at: new Date().toISOString(),
-        data: {
-          researcherProfile: appState.researcherProfile || {},
-          favoritos: appState.favoritos || [],
-          pipeline: appState.pipeline || [],
-          alertConfig: appState.alertConfig || {},
-          users: workspaceUsers
-        }
+      const cloudData = {
+        researcherProfile: appState.researcherProfile || {},
+        favoritos: appState.favoritos || [],
+        pipeline: appState.pipeline || [],
+        alertConfig: appState.alertConfig || {},
+        users: workspaceUsers
       };
 
-      // Tenta sincronizar também diretamente na tabela individual radarfap_users no Supabase
-      try {
-        if (usersToSync.length > 0) {
-          await fetch(`${cleanUrl}/rest/v1/radarfap_users?on_conflict=id`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              apikey: keyInput,
-              Authorization: `Bearer ${keyInput}`,
-              Prefer: 'resolution=merge-duplicates'
-            },
-            body: JSON.stringify(usersToSync)
+      // Salva cada usuário também na coleção individual radarfap_users
+      for (const u of workspaceUsers) {
+        try {
+          const safeId = encodeURIComponent(u.id || u.email);
+          await fetch(`${FIRESTORE_BASE}/radarfap_users/${safeId}?key=${FIREBASE_API_KEY}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              fields: {
+                id: { stringValue: String(u.id || '') },
+                nome: { stringValue: String(u.nome || '') },
+                email: { stringValue: String(u.email || '').toLowerCase() },
+                role: { stringValue: String(u.role || 'pesquisador') },
+                instituicao: { stringValue: String(u.instituicao || '') },
+                ativo: { booleanValue: u.ativo !== false },
+                payload: { stringValue: JSON.stringify(u) },
+                updatedAt: { stringValue: new Date().toISOString() }
+              }
+            })
           });
-        }
-      } catch (errUserSync) {
-        console.warn('Sincronização opcional radarfap_users:', errUserSync.message);
+        } catch {}
       }
-      const res = await fetch(`${cleanUrl}/rest/v1/radarfap_workspaces?on_conflict=id`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: keyInput,
-          Authorization: `Bearer ${keyInput}`,
-          Prefer: 'resolution=merge-duplicates'
-        },
-        body: JSON.stringify(payload)
+
+      const res = await fetch(`${FIRESTORE_BASE}/radarfap_workspaces/default-workspace?key=${FIREBASE_API_KEY}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fields: {
+            payload: { stringValue: JSON.stringify(cloudData) },
+            updatedAt: { stringValue: new Date().toISOString() }
+          }
+        })
       });
+
       if (res.ok) {
         if (badge) {
-          badge.textContent = 'Sincronizado • Supabase';
+          badge.textContent = 'Sincronizado • Firebase';
           badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#b6f53b] text-[#14181f]';
         }
-        showToast('☁️ Carteira salva na nuvem Supabase com sucesso!');
+        showToast('🔥 Dados sincronizados na nuvem Firebase com sucesso!');
       } else {
-        showToast(`Aviso Supabase (${res.status}): crie a tabela "radarfap_workspaces" (id text PK, data jsonb, updated_at timestamptz).`);
+        showToast(`Aviso Firebase (${res.status}): verifique as regras do Firestore.`);
       }
     } else {
-      const res = await fetch(`${cleanUrl}/rest/v1/radarfap_workspaces?id=eq.default-workspace&select=*`, {
-        headers: {
-          apikey: keyInput,
-          Authorization: `Bearer ${keyInput}`
-        }
-      });
+      const res = await fetch(`${FIRESTORE_BASE}/radarfap_workspaces/default-workspace?key=${FIREBASE_API_KEY}`);
       if (res.ok) {
-        const rows = await res.json();
-        const cloudData = rows?.[0]?.data;
+        const doc = await res.json();
+        const raw = doc?.fields?.payload?.stringValue;
+        const cloudData = raw ? JSON.parse(raw) : null;
         if (cloudData) {
           if (cloudData.researcherProfile) appState.researcherProfile = cloudData.researcherProfile;
           if (Array.isArray(cloudData.favoritos)) appState.favoritos = cloudData.favoritos;
@@ -3546,14 +3526,18 @@ window.syncToSupabaseCloud = async function syncToSupabaseCloud(mode = 'push') {
           }
           saveWorkspaceBackup();
           renderAll();
-          showToast('☁️ Carteira restaurada da nuvem Supabase!');
+          if (badge) {
+            badge.textContent = 'Sincronizado • Firebase';
+            badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-[#b6f53b] text-[#14181f]';
+          }
+          showToast('🔥 Dados restaurados da nuvem Firebase!');
         } else {
-          showToast('Nenhum workspace salvo ainda na tabela radarfap_workspaces.');
+          showToast('Nenhum workspace salvo ainda no Firebase.');
         }
       }
     }
   } catch (err) {
-    showToast(`Erro ao conectar ao Supabase: ${err.message}`);
+    showToast(`Erro ao conectar ao Firebase: ${err.message}`);
   }
 };
 
@@ -5163,15 +5147,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
       if (!fallbackMatch) {
         try {
-          const sbUrl = (localStorage.getItem('radarfap_sb_url') || 'https://bnfkztjbpcfyqtzdddbg.supabase.co').replace(/\/$/, '');
-          const sbKey = localStorage.getItem('radarfap_sb_key') || 'sb_publishable_GvNp5uv8mHP-6oA8fSRu3Q_hFmE5-MG';
-          const sbRes = await fetch(`${sbUrl}/rest/v1/radarfap_workspaces?id=eq.default-workspace&select=*`, {
-            headers: { apikey: sbKey, Authorization: `Bearer ${sbKey}` }
-          });
-          if (sbRes.ok) {
-            const rows = await sbRes.json();
-            const sbUsers = rows?.[0]?.data?.users || [];
-            fallbackMatch = sbUsers.find(u => (u.email || '').toLowerCase() === email.toLowerCase() && u.passwordHash === inputHash);
+          const fbRes = await fetch(`${FIRESTORE_BASE}/radarfap_workspaces/default-workspace?key=${FIREBASE_API_KEY}`);
+          if (fbRes.ok) {
+            const doc = await fbRes.json();
+            const raw = doc?.fields?.payload?.stringValue;
+            const cloudData = raw ? JSON.parse(raw) : null;
+            const fbUsers = cloudData?.users || [];
+            fallbackMatch = fbUsers.find(u => (u.email || '').toLowerCase() === email.toLowerCase() && u.passwordHash === inputHash);
           }
         } catch {}
       }

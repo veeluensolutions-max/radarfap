@@ -1,124 +1,122 @@
 /**
- * RadarFAP Brasil — Integração nativa direta com a REST API do Supabase
- * Não depende de bibliotecas externas adicionais, funcionando perfeitamente
- * no Node.js 18+, Vercel Serverless e no Frontend.
+ * RadarFAP Brasil — Integração nativa direta com o Firebase Firestore (REST API)
+ * Projeto: radarfap-brasil
+ * Funciona sem dependências externas no Node.js 18+, Vercel Serverless e Frontend.
  */
 
-const SUPABASE_URL = process.env.SUPABASE_URL || 'https://bnfkztjbpcfyqtzdddbg.supabase.co';
-const SUPABASE_KEY = process.env.SUPABASE_ANON_KEY || 'sb_publishable_GvNp5uv8mHP-6oA8fSRu3Q_hFmE5-MG';
+const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'radarfap-brasil';
+const FIREBASE_API_KEY = process.env.FIREBASE_API_KEY || 'AIzaSyB3nxB5zNNZhmc0CkC-ShAjT98eVorXrcE';
+const FIRESTORE_BASE = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents`;
 
-function getHeaders() {
+function toFirestoreFields(obj) {
   return {
-    'Content-Type': 'application/json',
-    'apikey': SUPABASE_KEY,
-    'Authorization': `Bearer ${SUPABASE_KEY}`,
-    'Prefer': 'resolution=merge-duplicates'
+    fields: {
+      payload: { stringValue: JSON.stringify(obj) },
+      updatedAt: { stringValue: new Date().toISOString() }
+    }
   };
 }
 
+function fromFirestoreDoc(doc) {
+  const raw = doc?.fields?.payload?.stringValue;
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Salva ou atualiza um usuário individual no Supabase (tabela radarfap_users e radarfap_workspaces)
+ * Salva ou atualiza um usuário individual no Firebase Firestore
+ * (coleção radarfap_users e documento central radarfap_workspaces/default-workspace)
  */
 export async function syncUserToSupabase(user) {
-  if (!SUPABASE_URL || !SUPABASE_KEY) return false;
-  const cleanUrl = SUPABASE_URL.replace(/\/$/, '');
+  if (!FIREBASE_PROJECT_ID) return false;
 
-  const payloadUser = {
+  const userDoc = {
     id: user.id,
     nome: user.nome,
-    email: user.email.toLowerCase(),
-    role: user.role,
-    instituicao: user.instituicao,
+    email: String(user.email || '').toLowerCase(),
+    passwordHash: user.passwordHash || '',
+    role: user.role || 'pesquisador',
+    instituicao: user.instituicao || '',
     ativo: user.ativo !== false,
-    trial_active: user.trialActive !== false,
-    trial_expires_at: user.trialExpiresAt,
-    ultimo_acesso: user.ultimoAcesso || new Date().toISOString()
+    trialActive: user.trialActive !== false,
+    trialExpiresAt: user.trialExpiresAt || null,
+    criadoEm: user.criadoEm || new Date().toISOString(),
+    ultimoAcesso: user.ultimoAcesso || new Date().toISOString()
   };
 
-  // 1. Tenta salvar na tabela individual radarfap_users (se existir)
+  // 1. Salva documento individual na coleção radarfap_users
   try {
-    await fetch(`${cleanUrl}/rest/v1/radarfap_users?on_conflict=id`, {
-      method: 'POST',
-      headers: getHeaders(),
-      body: JSON.stringify(payloadUser)
-    });
-  } catch (err) {
-    console.warn('[Supabase] Aviso ao gravar radarfap_users:', err.message);
-  }
-
-  // 2. Garante gravação segura no workspace central compartilhado (radarfap_workspaces)
-  try {
-    // Primeiro lê o estado atual do workspace no Supabase para mesclar o novo usuário
-    const getRes = await fetch(`${cleanUrl}/rest/v1/radarfap_workspaces?id=eq.default-workspace&select=*`, {
-      headers: {
-        'apikey': SUPABASE_KEY,
-        'Authorization': `Bearer ${SUPABASE_KEY}`
-      }
-    });
-
-    let currentUsers = [];
-    let currentData = {};
-    if (getRes.ok) {
-      const rows = await getRes.json();
-      if (rows?.[0]?.data) {
-        currentData = rows[0].data;
-        currentUsers = Array.isArray(currentData.users) ? currentData.users : [];
-      }
-    }
-
-    // Mescla o usuário cadastrado mantendo outros usuários intactos
-    const userMap = new Map(currentUsers.map(u => [u.id || u.email, u]));
-    userMap.set(user.id, {
-      ...payloadUser,
-      passwordHash: user.passwordHash // sincroniza hash de senha para login multi-dispositivo
-    });
-
-    const updatedUsers = Array.from(userMap.values());
-    currentData.users = updatedUsers;
-
-    await fetch(`${cleanUrl}/rest/v1/radarfap_workspaces?on_conflict=id`, {
-      method: 'POST',
-      headers: getHeaders(),
+    const safeDocId = encodeURIComponent(userDoc.id);
+    await fetch(`${FIRESTORE_BASE}/radarfap_users/${safeDocId}?key=${FIREBASE_API_KEY}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        id: 'default-workspace',
-        updated_at: new Date().toISOString(),
-        data: currentData
+        fields: {
+          id: { stringValue: userDoc.id },
+          nome: { stringValue: userDoc.nome },
+          email: { stringValue: userDoc.email },
+          role: { stringValue: userDoc.role },
+          instituicao: { stringValue: userDoc.instituicao },
+          ativo: { booleanValue: userDoc.ativo },
+          payload: { stringValue: JSON.stringify(userDoc) },
+          updatedAt: { stringValue: new Date().toISOString() }
+        }
       })
     });
-
-    return true;
   } catch (err) {
-    console.warn('[Supabase] Falha ao sincronizar workspace:', err.message);
+    console.warn('[Firebase] Aviso ao gravar radarfap_users:', err.message);
+  }
+
+  // 2. Mescla no documento central radarfap_workspaces/default-workspace
+  try {
+    const getRes = await fetch(`${FIRESTORE_BASE}/radarfap_workspaces/default-workspace?key=${FIREBASE_API_KEY}`);
+    let currentData = {};
+    if (getRes.ok) {
+      const doc = await getRes.json();
+      currentData = fromFirestoreDoc(doc) || {};
+    }
+
+    const currentUsers = Array.isArray(currentData.users) ? currentData.users : [];
+    const userMap = new Map(currentUsers.map(u => [u.id || u.email, u]));
+    userMap.set(userDoc.id, userDoc);
+    currentData.users = Array.from(userMap.values());
+
+    const patchRes = await fetch(`${FIRESTORE_BASE}/radarfap_workspaces/default-workspace?key=${FIREBASE_API_KEY}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(toFirestoreFields(currentData))
+    });
+
+    return patchRes.ok;
+  } catch (err) {
+    console.warn('[Firebase] Falha ao sincronizar workspace:', err.message);
     return false;
   }
 }
 
 /**
- * Puxa todos os usuários cadastrados diretamente do Supabase
+ * Puxa todos os usuários cadastrados diretamente do Firebase Firestore
  */
 export async function fetchUsersFromSupabase() {
-  if (!SUPABASE_URL || !SUPABASE_KEY) return null;
-  const cleanUrl = SUPABASE_URL.replace(/\/$/, '');
+  if (!FIREBASE_PROJECT_ID) return null;
 
   try {
-    const res = await fetch(`${cleanUrl}/rest/v1/radarfap_workspaces?id=eq.default-workspace&select=*`, {
-      headers: {
-        'apikey': SUPABASE_KEY,
-        'Authorization': `Bearer ${SUPABASE_KEY}`
-      }
-    });
-
+    const res = await fetch(`${FIRESTORE_BASE}/radarfap_workspaces/default-workspace?key=${FIREBASE_API_KEY}`);
     if (res.ok) {
-      const rows = await res.json();
-      const users = rows?.[0]?.data?.users;
-      if (Array.isArray(users) && users.length > 0) {
-        return users;
+      const doc = await res.json();
+      const data = fromFirestoreDoc(doc);
+      if (Array.isArray(data?.users) && data.users.length > 0) {
+        return data.users;
       }
     }
   } catch (err) {
-    console.warn('[Supabase] Erro ao carregar usuários:', err.message);
+    console.warn('[Firebase] Erro ao carregar usuários:', err.message);
   }
   return null;
 }
 
-export { SUPABASE_URL, SUPABASE_KEY };
+export { FIREBASE_PROJECT_ID, FIREBASE_API_KEY, FIRESTORE_BASE };
