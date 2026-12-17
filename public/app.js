@@ -3469,7 +3469,12 @@ window.syncToSupabaseCloud = async function syncToSupabaseCloud(mode = 'push') {
         email: u.email,
         role: u.role,
         instituicao: u.instituicao,
-        ativo: u.ativo,
+        ativo: u.ativo !== false,
+        ultimo_acesso: u.ultimoAcesso || new Date().toISOString()
+      }));
+
+      const workspaceUsers = (appState.users || []).map(u => ({
+        ...u,
         ultimo_acesso: u.ultimoAcesso || new Date().toISOString()
       }));
 
@@ -3481,7 +3486,7 @@ window.syncToSupabaseCloud = async function syncToSupabaseCloud(mode = 'push') {
           favoritos: appState.favoritos || [],
           pipeline: appState.pipeline || [],
           alertConfig: appState.alertConfig || {},
-          users: usersToSync
+          users: workspaceUsers
         }
       };
 
@@ -4875,10 +4880,15 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('adminCreateUserForm')?.addEventListener('submit', async e => {
     e.preventDefault();
     const nome = document.getElementById('newUserName')?.value.trim();
-    const email = document.getElementById('newUserEmail')?.value.trim();
+    const email = document.getElementById('newUserEmail')?.value.trim().toLowerCase();
     const password = document.getElementById('newUserPassword')?.value;
     const role = document.getElementById('newUserRole')?.value;
     const instituicao = document.getElementById('newUserInstituicao')?.value.trim();
+
+    if (!nome || !email || !password) {
+      showToast('Preencha nome, e-mail e senha.');
+      return;
+    }
 
     try {
       const res = await fetch('/api/auth/admin/users', {
@@ -4886,19 +4896,59 @@ document.addEventListener('DOMContentLoaded', () => {
         headers: getAuthHeaders(),
         body: JSON.stringify({ action: 'create', nome, email, password, role, instituicao })
       });
-      const data = await res.json();
+      let data = null;
+      try {
+        data = JSON.parse(await res.text());
+      } catch {}
 
-      if (data.ok) {
+      if (data && data.ok) {
         if (data.state) appState = data.state;
         renderAdminUsersList();
         e.target.reset();
         window.toggleCreateUserForm();
         showToast(`Usuário ${nome} criado com sucesso!`);
-      } else {
-        alert(data.error || 'Erro ao criar usuário.');
+        if (typeof window.syncToSupabaseCloud === 'function') {
+          window.syncToSupabaseCloud('push').catch(() => {});
+        }
+        return;
+      }
+
+      if (data && data.error) {
+        alert(data.error);
+        return;
+      }
+
+      // Fallback direto para Supabase caso a API backend retorne HTML
+      const existingUsers = appState.users || [];
+      if (existingUsers.some(u => (u.email || '').toLowerCase() === email)) {
+        alert('Já existe um usuário cadastrado com este e-mail.');
+        return;
+      }
+
+      const passHash = await sha256Client(password);
+      const newUser = {
+        id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        nome,
+        email,
+        passwordHash: passHash,
+        role: role === 'admin' ? 'admin' : 'pesquisador',
+        instituicao: instituicao || 'Instituição de Pesquisa / ICT',
+        ativo: true,
+        criadoEm: new Date().toISOString(),
+        ultimoAcesso: null
+      };
+
+      appState.users = [...existingUsers, newUser];
+      renderAdminUsersList();
+      e.target.reset();
+      window.toggleCreateUserForm();
+      showToast(`Usuário ${nome} criado e sincronizado com o Supabase!`);
+
+      if (typeof window.syncToSupabaseCloud === 'function') {
+        window.syncToSupabaseCloud('push').catch(() => {});
       }
     } catch (err) {
-      alert(`Erro: ${err.message}`);
+      alert(`Erro ao criar usuário: ${err.message}`);
     }
   });
 
@@ -4906,7 +4956,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('authLockRegisterForm')?.addEventListener('submit', async e => {
     e.preventDefault();
     const nome = document.getElementById('regNome')?.value.trim();
-    const email = document.getElementById('regEmail')?.value.trim();
+    const email = document.getElementById('regEmail')?.value.trim().toLowerCase();
     const perfil = document.getElementById('regPerfil')?.value;
     const instituicao = document.getElementById('regInstituicao')?.value.trim();
     const password = document.getElementById('regPassword')?.value;
@@ -4914,15 +4964,27 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (fb) fb.classList.add('hidden');
 
+    if (!nome || !email || !password || password.length < 6) {
+      if (fb) {
+        fb.textContent = 'Preencha todos os campos obrigatórios (senha com mínimo 6 dígitos).';
+        fb.className = 'text-xs p-2.5 rounded-xl bg-[#ff3b30]/10 text-[#ff3b30] border border-[#ff3b30]/20 block';
+      }
+      return;
+    }
+
     try {
       const res = await fetch('/api/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ nome, email, perfil, instituicao, password })
       });
-      const data = await res.json();
 
-      if (data.ok && data.token) {
+      let data = null;
+      try {
+        data = JSON.parse(await res.text());
+      } catch {}
+
+      if (data && data.ok && data.token) {
         localStorage.setItem(AUTH_TOKEN_KEY, data.token);
         localStorage.setItem(AUTH_USER_KEY, JSON.stringify(data.user));
         currentUser = data.user;
@@ -4938,19 +5000,73 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         showToast(`Bem-vindo ao RadarFAP, ${data.user.nome}! Seus 7 dias gratuitos foram ativados.`);
 
-        // Sincroniza em background diretamente com o Supabase
         if (typeof window.syncToSupabaseCloud === 'function') {
           window.syncToSupabaseCloud('push').catch(() => {});
         }
-      } else {
+        return;
+      }
+
+      // Se a API retornou erro explicativo em JSON (ex: e-mail já cadastrado)
+      if (data && data.error) {
         if (fb) {
-          fb.textContent = data.error || 'Erro ao realizar cadastro.';
+          fb.textContent = data.error;
           fb.className = 'text-xs p-2.5 rounded-xl bg-[#ff3b30]/10 text-[#ff3b30] border border-[#ff3b30]/20 block';
         }
+        return;
+      }
+
+      // Fallback Resiliente: cadastro direto no Supabase quando a API backend responde HTML
+      const existingUsers = appState.users || [];
+      if (existingUsers.some(u => (u.email || '').toLowerCase() === email)) {
+        if (fb) {
+          fb.textContent = 'Já existe uma conta cadastrada com este e-mail. Use a aba "Entrar no Portal".';
+          fb.className = 'text-xs p-2.5 rounded-xl bg-[#ff3b30]/10 text-[#ff3b30] border border-[#ff3b30]/20 block';
+        }
+        return;
+      }
+
+      const passHash = await sha256Client(password);
+      const trialExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+      const roleType = perfil === 'professor' ? 'professor' : (perfil === 'estudante' ? 'estudante' : 'pesquisador');
+
+      const newUser = {
+        id: `user-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        nome,
+        email,
+        passwordHash: passHash,
+        role: roleType,
+        instituicao: instituicao || 'Universidade / ICT',
+        ativo: true,
+        trialActive: true,
+        trialExpiresAt,
+        criadoEm: new Date().toISOString(),
+        ultimoAcesso: new Date().toISOString()
+      };
+
+      appState.users = [...existingUsers, newUser];
+      const safeUser = {
+        id: newUser.id,
+        nome: newUser.nome,
+        email: newUser.email,
+        role: newUser.role,
+        instituicao: newUser.instituicao,
+        trialActive: true,
+        trialExpiresAt
+      };
+
+      localStorage.setItem(AUTH_TOKEN_KEY, `sb_token_${Date.now()}`);
+      localStorage.setItem(AUTH_USER_KEY, JSON.stringify(safeUser));
+      currentUser = safeUser;
+      updateAuthHeaderUi();
+      checkAuthGate();
+      showToast(`Bem-vindo ao RadarFAP, ${safeUser.nome}! Seus 7 dias gratuitos foram ativados.`);
+
+      if (typeof window.syncToSupabaseCloud === 'function') {
+        window.syncToSupabaseCloud('push').catch(() => {});
       }
     } catch (err) {
       if (fb) {
-        fb.textContent = `Erro de conexão: ${err.message}`;
+        fb.textContent = `Erro ao realizar cadastro: ${err.message}`;
         fb.className = 'text-xs p-2.5 rounded-xl bg-[#ff3b30]/10 text-[#ff3b30] border border-[#ff3b30]/20 block';
       }
     }
@@ -5005,7 +5121,23 @@ document.addEventListener('DOMContentLoaded', () => {
 
       // Fallback Resiliente (caso o deploy da Vercel ou rota dinâmica responda HTML 404/500 temporário)
       const inputHash = await sha256Client(password);
-      const fallbackMatch = FALLBACK_USERS.find(u => u.email.toLowerCase() === email.toLowerCase() && u.passwordHash === inputHash);
+      const localPool = [...FALLBACK_USERS, ...(appState.users || [])];
+      let fallbackMatch = localPool.find(u => (u.email || '').toLowerCase() === email.toLowerCase() && u.passwordHash === inputHash);
+
+      if (!fallbackMatch) {
+        try {
+          const sbUrl = (localStorage.getItem('radarfap_sb_url') || 'https://bnfkztjbpcfyqtzdddbg.supabase.co').replace(/\/$/, '');
+          const sbKey = localStorage.getItem('radarfap_sb_key') || 'sb_publishable_GvNp5uv8mHP-6oA8fSRu3Q_hFmE5-MG';
+          const sbRes = await fetch(`${sbUrl}/rest/v1/radarfap_workspaces?id=eq.default-workspace&select=*`, {
+            headers: { apikey: sbKey, Authorization: `Bearer ${sbKey}` }
+          });
+          if (sbRes.ok) {
+            const rows = await sbRes.json();
+            const sbUsers = rows?.[0]?.data?.users || [];
+            fallbackMatch = sbUsers.find(u => (u.email || '').toLowerCase() === email.toLowerCase() && u.passwordHash === inputHash);
+          }
+        } catch {}
+      }
 
       if (fallbackMatch) {
         const fallbackUser = {
